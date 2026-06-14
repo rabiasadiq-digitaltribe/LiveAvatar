@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LiveAvatar + Voice Agent (STT + LiteLLM + Mashwara TTS)</title>
+<style>
+  body {
+    font-family: -apple-system, Segoe UI, Roboto, sans-serif;
+    background: #0f1115;
+    color: #e6e6e6;
+    margin: 0;
+    padding: 20px;
+  }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  .sub { color: #999; font-size: 13px; margin-bottom: 20px; }
+  video {
+    width: 100%;
+    max-width: 480px;
+    border-radius: 10px;
+    background: #000;
+    display: block;
+    margin: 16px 0;
+  }
+  button {
+    background: #03C3FF;
+    color: #000;
+    border: none;
+    padding: 10px 18px;
+    border-radius: 8px;
+    font-weight: 600;
+    cursor: pointer;
+    font-size: 14px;
+    margin-right: 8px;
+    margin-top: 8px;
+  }
+  button.recording {
+    background: #f87171;
+    color: #fff;
+  }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  #log {
+    background: #11141a;
+    border-radius: 8px;
+    padding: 10px;
+    height: 260px;
+    overflow-y: auto;
+    font-family: monospace;
+    font-size: 12px;
+    white-space: pre-wrap;
+    margin-top: 16px;
+  }
+  .status { font-weight: 600; }
+  .status.connected { color: #4ade80; }
+  .status.disconnected { color: #f87171; }
+  .bubble {
+    background: #1b1e26;
+    border-radius: 8px;
+    padding: 8px 12px;
+    margin: 6px 0;
+  }
+  .bubble.user { border-left: 3px solid #03C3FF; }
+  .bubble.assistant { border-left: 3px solid #4ade80; }
+</style>
+</head>
+<body>
+
+<h1>LiveAvatar Voice Agent</h1>
+<div class="sub">Mic &rarr; Deepgram STT &rarr; LiteLLM (Qwen) &rarr; Mashwara TTS &rarr; LiveAvatar</div>
+
+<div>
+  <button id="startBtn">1. Start Session</button>
+  <button id="micBtn" disabled>2. Start Mic (Begin Speaking)</button>
+  <button id="stopBtn" disabled>Stop Session</button>
+</div>
+
+<div class="status disconnected" id="status">Status: Disconnected</div>
+
+<video id="avatarVideo" autoplay playsinline></video>
+
+<div id="conversation"></div>
+<div id="log"></div>
+
+<!-- LiveKit client (dependency of the SDK) -->
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js"></script>
+<!-- LiveAvatar Web SDK -->
+<script type="module">
+import { LiveAvatarSession, SessionState, AgentEventsEnum, SessionEvent } from "https://esm.sh/@heygen/liveavatar-web-sdk@0.0.18?bundle";
+
+const logEl = document.getElementById("log");
+const convEl = document.getElementById("conversation");
+
+function log(...args) {
+  const msg = args.map(a => typeof a === "object" ? JSON.stringify(a) : a).join(" ");
+  logEl.textContent += msg + "\n";
+  logEl.scrollTop = logEl.scrollHeight;
+  console.log(...args);
+}
+
+function addBubble(role, text) {
+  const div = document.createElement("div");
+  div.className = "bubble " + role;
+  div.textContent = (role === "user" ? "You: " : "Avatar: ") + text;
+  convEl.appendChild(div);
+}
+
+const startBtn = document.getElementById("startBtn");
+const micBtn = document.getElementById("micBtn");
+const stopBtn = document.getElementById("stopBtn");
+const statusEl = document.getElementById("status");
+const videoEl = document.getElementById("avatarVideo");
+
+let session = null;
+let agentWs = null;
+let audioCtx = null;
+let mediaStream = null;
+let processorNode = null;
+let isRecording = false;
+
+// ====== CONFIG ======
+const CONFIG = {
+  liveAvatarApiKey: "218d2cde-67e1-11f1-8d28-066a7fa2e369",
+  avatarId: "65f9e3c9-d48b-4118-b73a-4ae2e3cbb8f0",
+  ttsProxyUrl: "http://localhost:8787/tts",
+  agentServerUrl: "ws://localhost:8765",
+};
+
+// ====== mp3 -> PCM16 24kHz base64 (for LiveAvatar) ======
+async function mp3ToPcm16Base64(arrayBuffer) {
+  const ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+  const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+
+  const offlineCtx = new OfflineAudioContext(1, Math.ceil(decoded.duration * 24000), 24000);
+  const src = offlineCtx.createBufferSource();
+  src.buffer = decoded;
+  src.connect(offlineCtx.destination);
+  src.start();
+  const rendered = await offlineCtx.startRendering();
+
+  const channelData = rendered.getChannelData(0);
+  const pcm16 = new Int16Array(channelData.length);
+  for (let i = 0; i < channelData.length; i++) {
+    let s = Math.max(-1, Math.min(1, channelData[i]));
+    pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+  }
+
+  const bytes = new Uint8Array(pcm16.buffer);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+// ====== Float32 mic samples -> PCM16 (for Deepgram, 16kHz) ======
+function float32ToPcm16(float32Array) {
+  const pcm16 = new Int16Array(float32Array.length);
+  for (let i = 0; i < float32Array.length; i++) {
+    let s = Math.max(-1, Math.min(1, float32Array[i]));
+    pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+  }
+  return pcm16;
+}
+
+// ====== LiveAvatar: create session token ======
+async function createSessionToken(apiKey, avatarId) {
+  const res = await fetch("https://api.liveavatar.com/v1/sessions/token", {
+    method: "POST",
+    headers: { "X-API-KEY": apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      mode: "LITE",
+      avatar_id: avatarId,
+      is_sandbox: true,
+      max_session_duration: 60
+    })
+  });
+  const data = await res.json();
+  if (!data.data) throw new Error("Token error: " + JSON.stringify(data));
+  return data.data.session_token;
+}
+
+// ====== Mashwara TTS via local proxy ======
+async function getMashwaraAudioArrayBuffer(text) {
+  const res = await fetch(CONFIG.ttsProxyUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text })
+  });
+  if (!res.ok) throw new Error("Proxy/Mashwara TTS failed: " + res.status);
+  return await res.arrayBuffer();
+}
+
+// ====== Speak via avatar ======
+async function speakText(text) {
+  try {
+    log("Fetching audio from Mashwara...");
+    const mp3Buffer = await getMashwaraAudioArrayBuffer(text);
+    log("Mashwara audio received, size:", mp3Buffer.byteLength);
+
+    const base64Pcm = await mp3ToPcm16Base64(mp3Buffer);
+    session.repeatAudio(base64Pcm);
+    log("Audio sent to LiveAvatar.");
+  } catch (err) {
+    log("TTS ERROR:", err.message);
+  }
+}
+
+// ====== START SESSION (LiveAvatar) ======
+startBtn.addEventListener("click", async () => {
+  try {
+    startBtn.disabled = true;
+    log("Creating session token...");
+
+    const sessionToken = await createSessionToken(CONFIG.liveAvatarApiKey, CONFIG.avatarId);
+    log("Session token received.");
+
+    session = new LiveAvatarSession(sessionToken, { voiceChat: false });
+
+    session.on(SessionEvent.SESSION_STATE_CHANGED, (state) => {
+      log("Session state:", state);
+      if (state === SessionState.CONNECTED) {
+        statusEl.textContent = "Status: Connected";
+        statusEl.className = "status connected";
+        micBtn.disabled = false;
+        stopBtn.disabled = false;
+      }
+      if (state === SessionState.DISCONNECTED) {
+        statusEl.textContent = "Status: Disconnected";
+        statusEl.className = "status disconnected";
+        micBtn.disabled = true;
+        stopBtn.disabled = true;
+        startBtn.disabled = false;
+      }
+    });
+
+    session.on(SessionEvent.SESSION_STREAM_READY, () => {
+      log("Video/audio stream ready - attaching...");
+      session.attach(videoEl);
+    });
+
+    session.on(AgentEventsEnum.AVATAR_SPEAK_STARTED, () => log("Avatar started speaking..."));
+    session.on(AgentEventsEnum.AVATAR_SPEAK_ENDED, () => log("Avatar finished speaking."));
+
+    await session.start();
+    log("Session connected!");
+
+  } catch (err) {
+    log("ERROR:", err.message);
+    startBtn.disabled = false;
+  }
+});
+
+// ====== MIC: connect to agent_server.py via WebSocket, stream PCM16 16kHz ======
+micBtn.addEventListener("click", async () => {
+  if (!isRecording) {
+    try {
+      log("Connecting to agent server...");
+      agentWs = new WebSocket(CONFIG.agentServerUrl);
+
+      agentWs.onopen = async () => {
+        log("Agent server connected. Starting mic...");
+
+        mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+
+        const source = audioCtx.createMediaStreamSource(mediaStream);
+        processorNode = audioCtx.createScriptProcessor(4096, 1, 1);
+
+        processorNode.onaudioprocess = (e) => {
+          if (agentWs && agentWs.readyState === WebSocket.OPEN) {
+            const input = e.inputBuffer.getChannelData(0);
+            const pcm16 = float32ToPcm16(input);
+            agentWs.send(pcm16.buffer);
+          }
+        };
+
+        source.connect(processorNode);
+        processorNode.connect(audioCtx.destination);
+
+        isRecording = true;
+        micBtn.textContent = "Stop Mic";
+        micBtn.classList.add("recording");
+      };
+
+      agentWs.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        if (data.type === "transcript") {
+          addBubble("user", data.text);
+        } else if (data.type === "reply") {
+          addBubble("assistant", data.text);
+          speakText(data.text);
+        }
+      };
+
+      agentWs.onerror = (err) => log("Agent WS error:", err.message || "connection failed");
+      agentWs.onclose = () => log("Agent server disconnected.");
+
+    } catch (err) {
+      log("MIC ERROR:", err.message);
+    }
+  } else {
+    // Stop mic
+    if (processorNode) processorNode.disconnect();
+    if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
+    if (audioCtx) audioCtx.close();
+    if (agentWs) agentWs.close();
+
+    isRecording = false;
+    micBtn.textContent = "2. Start Mic (Begin Speaking)";
+    micBtn.classList.remove("recording");
+    log("Mic stopped.");
+  }
+});
+
+// ====== STOP SESSION ======
+stopBtn.addEventListener("click", async () => {
+  if (session) {
+    await session.stop();
+    log("Session stopped.");
+  }
+  if (agentWs) agentWs.close();
+  if (processorNode) processorNode.disconnect();
+  if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
+  if (audioCtx) audioCtx.close();
+  isRecording = false;
+  micBtn.textContent = "2. Start Mic (Begin Speaking)";
+  micBtn.classList.remove("recording");
+});
+</script>
+
+</body>
+</html>

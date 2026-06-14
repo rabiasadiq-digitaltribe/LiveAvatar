@@ -1,0 +1,23 @@
+FULL RESPONSE: {
+  "code": 1000,
+  "data": {
+    "session_id": "c0e9ed3a-db1b-4988-8d67-37222c928aff",
+    "session_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxYTlhZDRkMGU1ZjU0YzJiOTVmMzcxOWViZTNiN2ZiNiIsInNwYWNlX2lkIjoiMzM1MGNkY2I3YTQ3NDFkMTg2NDE0MjQ5NDAyNTBiYTkiLCJzZXNzaW9uX2lkIjoiYzBlOWVkM2EtZGIxYi00OTg4LThkNjctMzcyMjJjOTI4YWZmIiwic291cmNlIjoiQVBJIiwic3RhcnRfc2Vzc2lvbl9kYXRhIjp7Im1vZGUiOiJMSVRFIiwiYXZhdGFyX2lkIjoiNjVmOWUzYzktZDQ4Yi00MTE4LWI3M2EtNGFlMmUzY2JiOGYwIiwiaXNfc2FuZGJveCI6dHJ1ZSwidmlkZW9fc2V0dGluZ3MiOm51bGwsIm1heF9zZXNzaW9uX2R1cmF0aW9uIjo2MCwibGl2ZWtpdF9jb25maWciOm51bGwsImFnb3JhX2NvbmZpZyI6bnVsbCwiZWxldmVubGFic19hZ2VudF9jb25maWciOm51bGwsIm9wZW5haV9yZWFsdGltZV9jb25maWciOm51bGwsImdlbWluaV9yZWFsdGltZV9jb25maWciOm51bGwsImFnZW50X3R5cGUiOiJjdXN0b21fbGl0ZSIsIm5hbWVzcGFjZSI6Imxhbmlha2VhIn0sImV4cCI6MTc4MTQ0OTY5MH0.GCxaJHlH4f8T6XlqWVnyHeqy3OAIy4SL-pZfcChN7jQ"
+  },
+  "message": "Session token created successfully"
+}
+Session created: c0e9ed3a-db1b-4988-8d67-37222c928aff
+Mashwara audio mil gaya, size: 77784
+PCM convert ho gaya, size: 230764
+WS error: Error: Unexpected server response: 403
+    at ClientRequest.<anonymous> (C:\Users\rabbi\Desktop\tts\node_modules\ws\lib\websocket.js:930:7)
+    at ClientRequest.emit (node:events:508:28)
+    at HTTPParser.parserOnIncomingClient (node:_http_client:780:27)
+    at HTTPParser.parserOnHeadersComplete (node:_http_common:125:17)
+    at TLSSocket.socketOnData (node:_http_client:615:22)
+    at TLSSocket.emit (node:events:508:28)
+    at addChunk (node:internal/streams/readable:563:12)
+    at readableAddChunkPushByteMode (node:internal/streams/readable:514:3)
+    at Readable.push (node:internal/streams/readable:394:5)
+    at TLSWrap.onStreamRead (node:internal/stream_base_commons:189:23)
+WebSocket closed
